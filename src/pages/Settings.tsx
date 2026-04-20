@@ -8,21 +8,21 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Separator } from '@/components/ui/separator';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { useToast } from '@/components/ui/use-toast';
 import { useSettings } from '@/state/SettingsContext';
+import { useAuth } from '@/state/AuthContext';
 import { Settings as SettingsType, settingsSchema } from '@/state/settings';
-import { ArrowLeft, Eye, EyeOff, Loader2, CheckCircle2, XCircle } from 'lucide-react';
+import { ArrowLeft, Loader2, CheckCircle2, User, Plug, MapPin, Trash2 } from 'lucide-react';
+import ConnectionManager from '@/components/integrations/ConnectionManager';
 
 const Settings = () => {
   const navigate = useNavigate();
   const { settings, updateSettings, clearSettings, isLoading } = useSettings();
+  const { user, signOut } = useAuth();
   const { toast } = useToast();
-  const [showGeminiKey, setShowGeminiKey] = useState(false);
-  const [showWeatherKey, setShowWeatherKey] = useState(false);
-  const [showSmtpPass, setShowSmtpPass] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [testingApi, setTestingApi] = useState<string | null>(null);
   const hasProcessedCallback = useRef(false);
 
   const {
@@ -53,27 +53,13 @@ const Settings = () => {
       if (!data.name || data.name.trim() === '') {
         throw new Error('Name is required');
       }
-      if (!data.geminiApiKey || data.geminiApiKey.trim() === '') {
-        throw new Error('Gemini API key is required');
-      }
 
       // Build cleaned data object, preserving all fields from current settings
       const cleanedData: any = { ...settings };
 
       // Update required fields
       cleanedData.name = data.name.trim();
-      cleanedData.geminiApiKey = data.geminiApiKey.trim();
       cleanedData.preferIPGeo = data.preferIPGeo ?? true;
-
-      // Update optional API keys (preserve empty strings as undefined)
-      cleanedData.weatherApiKey = data.weatherApiKey?.trim() || undefined;
-
-      // Update SMTP fields individually (preserve empty strings as undefined)
-      cleanedData.smtpHost = data.smtpHost?.trim() || undefined;
-      cleanedData.smtpPort = data.smtpPort ? parseInt(data.smtpPort, 10) : undefined;
-      cleanedData.smtpUser = data.smtpUser?.trim() || undefined;
-      cleanedData.smtpPass = data.smtpPass?.trim() || undefined;
-      cleanedData.smtpFrom = data.smtpFrom?.trim() || undefined;
 
       // Update location override fields individually
       if (data.locationOverride) {
@@ -90,8 +76,8 @@ const Settings = () => {
         cleanedData.locationOverride = undefined;
       }
 
-      // Validate with Zod schema
-      const validated = settingsSchema.parse(cleanedData);
+      // Validate with Zod schema (partial validation since some fields are optional)
+      const validated = settingsSchema.partial().parse(cleanedData);
       
       await updateSettings(validated);
       reset(validated);
@@ -119,84 +105,24 @@ const Settings = () => {
     navigate('/onboarding');
   };
 
-  const testGeminiKey = async () => {
-    const apiKey = watch('geminiApiKey');
-    if (!apiKey) {
-      toast({
-        title: 'No API key',
-        description: 'Please enter a Gemini API key first.',
-        variant: 'destructive',
-      });
-      return;
-    }
+  const preferIPGeo = watch('preferIPGeo');
 
-    setTestingApi('gemini');
+  const handleSignOut = async () => {
     try {
-      // Simple test: try to import and initialize the SDK
-      const { GoogleGenerativeAI } = await import('@google/generative-ai');
-      const genAI = new GoogleGenerativeAI(apiKey);
-      const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash-exp' });
-      
-      // Try a simple generation
-      const result = await model.generateContent('Hello');
-      const response = await result.response;
-      
-      if (response) {
-        toast({
-          title: 'Success',
-          description: 'Gemini API key is valid!',
-        });
-      }
-    } catch (error: any) {
+      await signOut();
       toast({
-        title: 'Invalid API key',
-        description: error.message || 'Failed to validate Gemini API key.',
-        variant: 'destructive',
+        title: 'Signed out',
+        description: 'You have been signed out successfully.',
       });
-    } finally {
-      setTestingApi(null);
-    }
-  };
-
-  const testWeatherKey = async () => {
-    const apiKey = watch('weatherApiKey');
-    if (!apiKey) {
-      toast({
-        title: 'No API key',
-        description: 'Please enter a Weather API key first.',
-        variant: 'destructive',
-      });
-      return;
-    }
-
-    setTestingApi('weather');
-    try {
-      const response = await fetch(
-        `https://api.openweathermap.org/data/2.5/weather?q=London&units=metric&appid=${apiKey}`
-      );
-      
-      if (response.ok) {
-        toast({
-          title: 'Success',
-          description: 'Weather API key is valid!',
-        });
-      } else {
-        throw new Error('Invalid API key');
-      }
+      navigate('/onboarding');
     } catch (error) {
       toast({
-        title: 'Invalid API key',
-        description: 'Failed to validate Weather API key.',
+        title: 'Error',
+        description: 'Failed to sign out.',
         variant: 'destructive',
       });
-    } finally {
-      setTestingApi(null);
     }
   };
-
-
-
-  const preferIPGeo = watch('preferIPGeo');
 
   const handleConnectSpotify = () => {
     const clientId = import.meta.env.VITE_SPOTIFY_CLIENT_ID;
@@ -211,9 +137,19 @@ const Settings = () => {
       return;
     }
 
-    // Use loopback IP (127.0.0.1) as per Spotify requirements - localhost is not allowed
+    // Build redirect URI based on current location
+    const protocol = window.location.protocol;
+    const hostname = window.location.hostname;
     const port = window.location.port;
-    const redirectUri = `http://127.0.0.1:${port}/settings`;
+    
+    // For local development, use 127.0.0.1 (Spotify requirement)
+    // For production, use the actual domain
+    let redirectUri;
+    if (hostname === 'localhost' || hostname === '127.0.0.1') {
+      redirectUri = `http://127.0.0.1:${port}/settings`;
+    } else {
+      redirectUri = `${protocol}//${hostname}/settings`;
+    }
     
     const scopes = [
       'user-read-playback-state',
@@ -273,7 +209,7 @@ const Settings = () => {
       hasProcessedCallback.current = true;
 
       // Check if user has completed onboarding first
-      if (!settings || !settings.name || !settings.geminiApiKey) {
+      if (!settings || !settings.name) {
         toast({
           title: 'Setup Required',
           description: 'Please complete onboarding before connecting Spotify.',
@@ -287,8 +223,18 @@ const Settings = () => {
 
       try {
         const serverUrl = import.meta.env.VITE_SERVER_URL || 'http://localhost:3000';
+        
+        // Build redirect URI to match what was used in authorization
+        const protocol = window.location.protocol;
+        const hostname = window.location.hostname;
         const port = window.location.port;
-        const redirectUri = `http://127.0.0.1:${port}/settings`;
+        
+        let redirectUri;
+        if (hostname === 'localhost' || hostname === '127.0.0.1') {
+          redirectUri = `http://127.0.0.1:${port}/settings`;
+        } else {
+          redirectUri = `${protocol}//${hostname}/settings`;
+        }
 
         const response = await fetch(`${serverUrl}/api/spotify/auth`, {
           method: 'POST',
@@ -338,7 +284,7 @@ const Settings = () => {
 
   return (
     <div className="min-h-screen bg-background p-4 md:p-8">
-      <div className="max-w-4xl mx-auto space-y-6">
+      <div className="max-w-5xl mx-auto space-y-6">
         {/* Header */}
         <div className="flex items-center gap-4">
           <Button variant="ghost" size="icon" onClick={() => navigate('/')}>
@@ -350,204 +296,147 @@ const Settings = () => {
           </div>
         </div>
 
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-          {/* Personal Information */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Personal Information</CardTitle>
-              <CardDescription>Your basic information</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="name">Name *</Label>
-                <Input
-                  id="name"
-                  placeholder="Enter your name"
-                  {...register('name')}
-                />
-                {errors.name && (
-                  <p className="text-sm text-destructive">{errors.name.message}</p>
-                )}
-              </div>
-            </CardContent>
-          </Card>
+        <Tabs defaultValue="account" className="w-full">
+          <TabsList className="grid w-full grid-cols-3">
+            <TabsTrigger value="account" className="flex items-center gap-2">
+              <User className="h-4 w-4" />
+              Account
+            </TabsTrigger>
+            <TabsTrigger value="integrations" className="flex items-center gap-2">
+              <Plug className="h-4 w-4" />
+              Integrations
+            </TabsTrigger>
+            <TabsTrigger value="preferences" className="flex items-center gap-2">
+              <MapPin className="h-4 w-4" />
+              Preferences
+            </TabsTrigger>
+          </TabsList>
 
-          {/* API Keys */}
-          <Card>
-            <CardHeader>
-              <CardTitle>API Keys</CardTitle>
-              <CardDescription>Configure your API credentials</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              {/* Gemini API Key */}
-              <div className="space-y-2">
-                <Label htmlFor="geminiApiKey">Gemini API Key *</Label>
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
+          <form onSubmit={handleSubmit(onSubmit)} className="mt-6">
+            {/* Account Tab */}
+            <TabsContent value="account" className="space-y-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Profile</CardTitle>
+                  <CardDescription>Your personal information</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="name">Name *</Label>
                     <Input
-                      id="geminiApiKey"
-                      type={showGeminiKey ? 'text' : 'password'}
-                      placeholder="Enter your Gemini API key"
-                      {...register('geminiApiKey')}
+                      id="name"
+                      placeholder="Enter your name"
+                      {...register('name')}
                     />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="absolute right-0 top-0 h-full px-3"
-                      onClick={() => setShowGeminiKey(!showGeminiKey)}
-                    >
-                      {showGeminiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </Button>
+                    {errors.name && (
+                      <p className="text-sm text-destructive">{errors.name.message}</p>
+                    )}
                   </div>
+
+                  {user && (
+                    <div className="space-y-2">
+                      <Label>Email</Label>
+                      <Input value={user.email || ''} disabled />
+                      <p className="text-xs text-muted-foreground">
+                        Signed in with Google
+                      </p>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>Session</CardTitle>
+                  <CardDescription>Manage your account session</CardDescription>
+                </CardHeader>
+                <CardContent>
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={testGeminiKey}
-                    disabled={testingApi === 'gemini'}
+                    onClick={handleSignOut}
+                    className="w-full"
                   >
-                    {testingApi === 'gemini' ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      'Test'
-                    )}
+                    Sign Out
                   </Button>
-                </div>
-                {errors.geminiApiKey && (
-                  <p className="text-sm text-destructive">{errors.geminiApiKey.message}</p>
-                )}
-              </div>
+                </CardContent>
+              </Card>
 
-              <Separator />
+              <Card>
+                <CardHeader>
+                  <CardTitle>Data Management</CardTitle>
+                  <CardDescription>Manage your settings and data</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                      <Button type="button" variant="destructive" className="w-full">
+                        <Trash2 className="mr-2 h-4 w-4" />
+                        Clear All Data
+                      </Button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>Are you sure?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                          This will permanently delete all your settings and data. You will need to complete the onboarding process again.
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <AlertDialogAction onClick={handleClearData}>
+                          Clear Data
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                </CardContent>
+              </Card>
+            </TabsContent>
 
-              {/* Weather API Key */}
-              <div className="space-y-2">
-                <Label htmlFor="weatherApiKey">Weather API Key (Optional)</Label>
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <Input
-                      id="weatherApiKey"
-                      type={showWeatherKey ? 'text' : 'password'}
-                      placeholder="OpenWeatherMap API key"
-                      {...register('weatherApiKey')}
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="absolute right-0 top-0 h-full px-3"
-                      onClick={() => setShowWeatherKey(!showWeatherKey)}
-                    >
-                      {showWeatherKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </Button>
+            {/* Integrations Tab */}
+            <TabsContent value="integrations" className="space-y-4">
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>Google Services</CardTitle>
+                  <CardDescription>Connect your Google Calendar and Gmail</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {/* Calendar Integration */}
+                  <div className="p-4 border rounded-lg">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h4 className="font-medium">Google Calendar</h4>
+                        <p className="text-sm text-muted-foreground">
+                          View and create calendar events
+                        </p>
+                      </div>
+                      <ConnectionManager provider="calendar" />
+                    </div>
                   </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={testWeatherKey}
-                    disabled={testingApi === 'weather' || !watch('weatherApiKey')}
-                  >
-                    {testingApi === 'weather' ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      'Test'
-                    )}
-                  </Button>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  Get your key from{' '}
-                  <a
-                    href="https://openweathermap.org/api"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="underline"
-                  >
-                    OpenWeatherMap
-                  </a>
-                </p>
-              </div>
-            </CardContent>
-          </Card>
 
-          {/* Email Configuration */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Email Configuration</CardTitle>
-              <CardDescription>SMTP settings for sending emails</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="smtpHost">SMTP Host</Label>
-                  <Input
-                    id="smtpHost"
-                    placeholder="smtp.gmail.com"
-                    {...register('smtpHost')}
-                  />
-                </div>
+                  {/* Gmail Integration */}
+                  <div className="p-4 border rounded-lg">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h4 className="font-medium">Gmail</h4>
+                        <p className="text-sm text-muted-foreground">
+                          Read and send emails
+                        </p>
+                      </div>
+                      <ConnectionManager provider="gmail" />
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
 
-                <div className="space-y-2">
-                  <Label htmlFor="smtpPort">SMTP Port</Label>
-                  <Input
-                    id="smtpPort"
-                    type="number"
-                    placeholder="587"
-                    {...register('smtpPort')}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="smtpUser">SMTP Username</Label>
-                <Input
-                  id="smtpUser"
-                  placeholder="your-email@gmail.com"
-                  {...register('smtpUser')}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="smtpPass">SMTP Password</Label>
-                <div className="relative">
-                  <Input
-                    id="smtpPass"
-                    type={showSmtpPass ? 'text' : 'password'}
-                    placeholder="Your SMTP password"
-                    {...register('smtpPass')}
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="absolute right-0 top-0 h-full px-3"
-                    onClick={() => setShowSmtpPass(!showSmtpPass)}
-                  >
-                    {showSmtpPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </Button>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="smtpFrom">From Email Address</Label>
-                <Input
-                  id="smtpFrom"
-                  type="email"
-                  placeholder="your-email@gmail.com"
-                  {...register('smtpFrom')}
-                />
-                {errors.smtpFrom && (
-                  <p className="text-sm text-destructive">{errors.smtpFrom.message}</p>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Spotify Integration */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Spotify Integration</CardTitle>
-              <CardDescription>Connect your Spotify account for music control</CardDescription>
-            </CardHeader>
+              {/* Spotify Integration */}
+              <Card>
+                <CardHeader>
+                  <CardTitle>Spotify</CardTitle>
+                  <CardDescription>Connect your Spotify account for music control</CardDescription>
+                </CardHeader>
             <CardContent className="space-y-4">
               {settings?.spotifyConnected ? (
                 <div className="space-y-4">
@@ -580,8 +469,8 @@ const Settings = () => {
                     <ol className="text-xs text-muted-foreground space-y-1 list-decimal list-inside">
                       <li>Go to <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer" className="underline text-primary">Spotify Developer Dashboard</a></li>
                       <li>Create an app or edit existing one</li>
-                      <li>Add this Redirect URI: <code className="bg-background px-1 py-0.5 rounded text-xs">http://127.0.0.1:{window.location.port}/settings</code></li>
-                      <li>Note: Use 127.0.0.1 (not localhost) - Spotify requirement</li>
+                      <li>Add Redirect URI: <code className="bg-background px-1 py-0.5 rounded text-xs">{window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? `http://127.0.0.1:${window.location.port}/settings` : `${window.location.protocol}//${window.location.hostname}/settings`}</code></li>
+                      <li>Note: For local dev use 127.0.0.1, for production use your domain</li>
                       <li>Add VITE_SPOTIFY_CLIENT_ID to your .env file</li>
                       <li>Add SPOTIFY_CLIENT_SECRET to your .env file</li>
                       <li>Restart the server</li>
@@ -597,11 +486,17 @@ const Settings = () => {
                   </Button>
                 </div>
               )}
-            </CardContent>
-          </Card>
+                </CardContent>
+              </Card>
 
-          {/* Location Preferences */}
-          <Card>
+              <p className="text-xs text-muted-foreground px-1">
+                API keys for Gemini and Weather are configured in environment variables.
+              </p>
+            </TabsContent>
+
+            {/* Preferences Tab */}
+            <TabsContent value="preferences" className="space-y-4">
+              <Card>
             <CardHeader>
               <CardTitle>Location Preferences</CardTitle>
               <CardDescription>Configure location detection and overrides</CardDescription>
@@ -660,14 +555,12 @@ const Settings = () => {
               </div>
             </CardContent>
           </Card>
+            </TabsContent>
 
-          {/* Actions */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Actions</CardTitle>
-              <CardDescription>Manage your settings and data</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
+
+
+            {/* Save/Reset Actions - Fixed at bottom */}
+            <div className="sticky bottom-0 bg-background border-t pt-4 mt-6">
               <div className="flex gap-4">
                 <Button
                   type="submit"
@@ -694,33 +587,9 @@ const Settings = () => {
                   Reset
                 </Button>
               </div>
-
-              <Separator />
-
-              <AlertDialog>
-                <AlertDialogTrigger asChild>
-                  <Button type="button" variant="destructive" className="w-full">
-                    Clear All Data
-                  </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>Are you sure?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                      This will permanently delete all your settings and data. You will need to complete the onboarding process again.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction onClick={handleClearData}>
-                      Clear Data
-                    </AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
-            </CardContent>
-          </Card>
-        </form>
+            </div>
+          </form>
+        </Tabs>
       </div>
     </div>
   );
