@@ -229,7 +229,6 @@ export class LiveKitService {
       this.playbackAnalyser = this.playbackAudioContext.createAnalyser();
       this.playbackAnalyser.fftSize = 512;
       this.playbackAnalyser.connect(this.playbackAudioContext.destination);
-      console.log('🎵 Created audio analyser for visualization');
     }
 
     // Convert PCM16 to Float32
@@ -250,10 +249,8 @@ export class LiveKitService {
     // Connect through analyser for visualization
     if (this.playbackAnalyser) {
       source.connect(this.playbackAnalyser);
-      console.log('🔊 Audio source connected through analyser');
     } else {
       source.connect(this.playbackAudioContext.destination);
-      console.log('⚠️ No analyser, connecting directly');
     }
 
     // Schedule playback at the next available time

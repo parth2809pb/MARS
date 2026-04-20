@@ -3,6 +3,8 @@
  * Manages bidirectional audio streaming with Google's Gemini Multimodal Live API
  */
 
+import { conversationMemory } from './conversationMemory';
+
 /**
  * Function definitions for Gemini function calling
  */
@@ -91,6 +93,175 @@ export const FUNCTION_DEFINITIONS = [
       required: ['action'],
     },
   },
+  {
+    name: 'calendar_list',
+    description: 'List upcoming calendar events from the user\'s Google Calendar. Use this when the user asks about their schedule, meetings, appointments, or what they have coming up.',
+    parameters: {
+      type: 'object',
+      properties: {
+        timeMin: {
+          type: 'string',
+          description: 'Start time in ISO 8601 format (optional - defaults to now)',
+        },
+        timeMax: {
+          type: 'string',
+          description: 'End time in ISO 8601 format (optional)',
+        },
+        maxResults: {
+          type: 'number',
+          description: 'Maximum number of events to return (default: 10)',
+        },
+      },
+    },
+  },
+  {
+    name: 'calendar_create',
+    description: 'Create a new event in the user\'s Google Calendar. Use this when the user asks to schedule a meeting, create an appointment, or add an event to their calendar.',
+    parameters: {
+      type: 'object',
+      properties: {
+        summary: {
+          type: 'string',
+          description: 'Event title/summary',
+        },
+        description: {
+          type: 'string',
+          description: 'Event description (optional)',
+        },
+        start: {
+          type: 'object',
+          description: 'Start time with dateTime (ISO 8601) and timeZone',
+          properties: {
+            dateTime: { type: 'string' },
+            timeZone: { type: 'string' },
+          },
+        },
+        end: {
+          type: 'object',
+          description: 'End time with dateTime (ISO 8601) and timeZone',
+          properties: {
+            dateTime: { type: 'string' },
+            timeZone: { type: 'string' },
+          },
+        },
+        location: {
+          type: 'string',
+          description: 'Event location (optional)',
+        },
+        attendees: {
+          type: 'array',
+          description: 'List of attendee email addresses (optional)',
+          items: { type: 'string' },
+        },
+      },
+      required: ['summary', 'start', 'end'],
+    },
+  },
+  {
+    name: 'calendar_update',
+    description: 'Update an existing calendar event. Use this when the user wants to modify, reschedule, or change details of an existing event.',
+    parameters: {
+      type: 'object',
+      properties: {
+        eventId: {
+          type: 'string',
+          description: 'ID of the event to update',
+        },
+        updates: {
+          type: 'object',
+          description: 'Fields to update (summary, description, start, end, location, attendees)',
+        },
+      },
+      required: ['eventId', 'updates'],
+    },
+  },
+  {
+    name: 'gmail_read',
+    description: 'Search and read emails from the user\'s Gmail. Use this when the user asks about their emails, wants to check messages, or search for specific emails.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Gmail search query (e.g., "from:example@gmail.com", "is:unread", "subject:meeting")',
+        },
+        maxResults: {
+          type: 'number',
+          description: 'Maximum number of emails to return (default: 10)',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'gmail_send',
+    description: 'Send an email via the user\'s Gmail account. ALWAYS confirm with the user before sending. Use this when the user explicitly asks to send an email.',
+    parameters: {
+      type: 'object',
+      properties: {
+        to: {
+          type: 'string',
+          description: 'Recipient email address',
+        },
+        subject: {
+          type: 'string',
+          description: 'Email subject line',
+        },
+        html: {
+          type: 'string',
+          description: 'Email body in HTML format',
+        },
+        cc: {
+          type: 'string',
+          description: 'CC recipients (optional)',
+        },
+        bcc: {
+          type: 'string',
+          description: 'BCC recipients (optional)',
+        },
+      },
+      required: ['to', 'subject', 'html'],
+    },
+  },
+  {
+    name: 'memory_store',
+    description: 'Store a fact or information about the user for future reference. Use this to remember user preferences, important details, or context that should persist across conversations.',
+    parameters: {
+      type: 'object',
+      properties: {
+        key: {
+          type: 'string',
+          description: 'Unique identifier for this memory (e.g., "favorite_color", "work_schedule")',
+        },
+        value: {
+          type: 'string',
+          description: 'The information to remember',
+        },
+        metadata: {
+          type: 'object',
+          description: 'Optional metadata about this memory',
+        },
+      },
+      required: ['key', 'value'],
+    },
+  },
+  {
+    name: 'memory_recall',
+    description: 'Retrieve stored information about the user. Use this to recall facts, preferences, or context from previous conversations.',
+    parameters: {
+      type: 'object',
+      properties: {
+        key: {
+          type: 'string',
+          description: 'Specific memory key to retrieve (optional - if omitted, returns all memories)',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum number of memories to return (default: 50)',
+        },
+      },
+    },
+  },
 ];
 
 export interface GeminiConfig {
@@ -122,6 +293,10 @@ export class GeminiService {
     try {
       this.apiKey = config.apiKey;
       
+      if (!config.apiKey || config.apiKey === 'your_gemini_api_key') {
+        throw new Error('Invalid Gemini API key. Please set VITE_GEMINI_KEY in your .env file.');
+      }
+      
       // Connect to Gemini Multimodal Live API
       const url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${config.apiKey}`;
       
@@ -133,11 +308,17 @@ export class GeminiService {
           return;
         }
 
+        // Add timeout
+        const timeout = setTimeout(() => {
+          reject(new Error('Connection timeout - check your API key and network'));
+        }, 10000);
+
         this.ws.onopen = () => {
+          clearTimeout(timeout);
           // Send setup message
           const setupMessage = {
             setup: {
-              model: 'models/gemini-2.0-flash-exp',
+              model: 'models/gemini-live-2.5-flash-preview',
               generation_config: {
                 response_modalities: ['AUDIO'],
                 speech_config: {
@@ -157,25 +338,25 @@ export class GeminiService {
             }
           };
           
-          console.log('🔌 Connected to Gemini');
-          console.log('📋 Registered functions:', FUNCTION_DEFINITIONS.map(f => f.name));
-          
           this.ws?.send(JSON.stringify(setupMessage));
-          
           resolve();
         };
 
         this.ws.onerror = (error) => {
-          console.error('WebSocket error:', error);
-          reject(new Error('Failed to connect to Gemini Live API'));
+          clearTimeout(timeout);
+          reject(new Error('Failed to connect to Gemini Live API. Check your API key and ensure the Gemini API is enabled in Google Cloud Console.'));
         };
 
         this.ws.onmessage = async (event) => {
           await this.handleMessage(event.data);
         };
 
-        this.ws.onclose = () => {
-          // Disconnected
+        this.ws.onclose = (event) => {
+          // WebSocket closed
+          // Only show error if it was an unexpected close (not clean)
+          if (!event.wasClean && this.onErrorHandler) {
+            this.onErrorHandler(new Error(`Connection closed unexpectedly: ${event.reason || 'Unknown reason'}`));
+          }
         };
       });
     } catch (error) {
@@ -198,24 +379,14 @@ export class GeminiService {
 
       const message = JSON.parse(messageText);
       
-      // Log all messages for debugging (except audio to avoid spam)
-      if (!message.serverContent?.modelTurn?.parts?.some((p: any) => p.inlineData?.mimeType?.startsWith('audio'))) {
-        console.log('📨 Gemini message:', JSON.stringify(message, null, 2));
-      }
-      
       // Handle setup complete
       if (message.setupComplete) {
-        console.log('✅ Gemini setup complete');
         return;
       }
 
       // Handle tool calls (new format)
       if (message.toolCall?.functionCalls) {
-        console.log('📞 Gemini toolCall received');
         for (const functionCall of message.toolCall.functionCalls) {
-          console.log('📞 Function:', functionCall.name);
-          console.log('📋 Args:', functionCall.args);
-          console.log('🆔 ID:', functionCall.id);
           await this.handleFunctionCall({
             name: functionCall.name,
             args: functionCall.args || {},
@@ -239,7 +410,9 @@ export class GeminiService {
           
           // Handle text response
           if (part.text) {
-            console.log('💬 Gemini text response:', part.text);
+            // Track conversation for automatic memory
+            conversationMemory.addAssistantResponse(part.text);
+            
             if (this.onTextResponseHandler) {
               this.onTextResponseHandler(part.text);
             }
@@ -247,9 +420,6 @@ export class GeminiService {
           
           // Handle function calls (old format - keeping for compatibility)
           if (part.functionCall) {
-            console.log('📞 Gemini calling function (old format):', part.functionCall.name);
-            console.log('📋 Function args:', part.functionCall.args);
-            console.log('🆔 Function ID:', part.functionCall.id);
             await this.handleFunctionCall({
               name: part.functionCall.name,
               args: part.functionCall.args,
@@ -261,21 +431,12 @@ export class GeminiService {
 
       // Handle errors in server content
       if (message.serverContent?.modelTurn?.parts) {
-        for (const part of message.serverContent.modelTurn.parts) {
-          if (part.executableCode || part.codeExecutionResult) {
-            console.error('⚠️ Gemini tried to execute code:', part);
-            console.error('This should not happen - functions should be called, not executed');
-          }
-        }
+        // Ignore code execution attempts
       }
 
-      // Handle tool call cancellation
-      if (message.toolCallCancellation) {
-        console.log('🚫 Tool call cancelled');
-      }
+      // Handle tool call cancellation (no action needed)
 
     } catch (error) {
-      console.error('❌ Error handling message:', error);
       if (this.onErrorHandler) {
         this.onErrorHandler(error instanceof Error ? error : new Error('Unknown error'));
       }
@@ -311,8 +472,20 @@ export class GeminiService {
    * @param audioData - Audio data as ArrayBuffer (PCM16 format)
    */
   async sendAudio(audioData: ArrayBuffer): Promise<void> {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new Error('Not connected to Gemini');
+    if (!this.ws) {
+      throw new Error('Not connected to Gemini - WebSocket not initialized');
+    }
+    
+    if (this.ws.readyState === WebSocket.CONNECTING) {
+      throw new Error('Still connecting to Gemini - please wait');
+    }
+    
+    if (this.ws.readyState === WebSocket.CLOSING || this.ws.readyState === WebSocket.CLOSED) {
+      throw new Error('Connection to Gemini was closed - please reconnect');
+    }
+    
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error(`Not connected to Gemini - WebSocket state: ${this.ws.readyState}`);
     }
 
     try {
@@ -339,8 +512,20 @@ export class GeminiService {
    * @param text - Text message to send
    */
   async sendText(text: string): Promise<void> {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new Error('Not connected to Gemini');
+    if (!this.ws) {
+      throw new Error('Not connected to Gemini - WebSocket not initialized');
+    }
+    
+    if (this.ws.readyState === WebSocket.CONNECTING) {
+      throw new Error('Still connecting to Gemini - please wait');
+    }
+    
+    if (this.ws.readyState === WebSocket.CLOSING || this.ws.readyState === WebSocket.CLOSED) {
+      throw new Error('Connection to Gemini was closed - please reconnect');
+    }
+    
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error(`Not connected to Gemini - WebSocket state: ${this.ws.readyState}`);
     }
 
     try {
@@ -368,7 +553,6 @@ export class GeminiService {
    */
   async sendFunctionResult(callId: string, result: any): Promise<void> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      console.error('❌ Cannot send function result - WebSocket not open');
       throw new Error('Not connected to Gemini');
     }
 
@@ -382,11 +566,8 @@ export class GeminiService {
         }
       };
       
-      console.log('📤 Sending function result message:', JSON.stringify(message, null, 2));
       this.ws.send(JSON.stringify(message));
-      console.log('✅ Function result sent successfully');
     } catch (error) {
-      console.error('❌ Error sending function result:', error);
       if (this.onErrorHandler) {
         this.onErrorHandler(error instanceof Error ? error : new Error('Unknown error'));
       }
@@ -399,10 +580,7 @@ export class GeminiService {
    * @param call - Function call details
    */
   private async handleFunctionCall(call: FunctionCall): Promise<void> {
-    console.log('🔧 handleFunctionCall started for:', call.name);
-    
     if (!this.functionHandler) {
-      console.error('❌ No function handler registered!');
       await this.sendFunctionResult(call.id, {
         error: 'No function handler registered',
       });
@@ -410,18 +588,12 @@ export class GeminiService {
     }
 
     try {
-      console.log('⚙️ Executing function handler...');
       const result = await this.functionHandler(call);
-      console.log('✅ Function executed successfully, result:', result);
-      console.log('📤 Sending result back to Gemini...');
       await this.sendFunctionResult(call.id, result);
-      console.log('✅ Result sent to Gemini');
     } catch (error) {
-      console.error('❌ Function call error:', error);
       const errorResult = {
         error: error instanceof Error ? error.message : 'Function execution failed',
       };
-      console.log('📤 Sending error result to Gemini:', errorResult);
       await this.sendFunctionResult(call.id, errorResult);
     }
   }

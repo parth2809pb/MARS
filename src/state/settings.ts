@@ -1,13 +1,10 @@
 import { z } from 'zod';
 
 // Settings schema with validation
+// API keys are now loaded from environment variables, not user settings
 export const settingsSchema = z.object({
   // Required fields
   name: z.string().min(1, 'Name is required'),
-  geminiApiKey: z.string().min(1, 'Gemini API key is required'),
-  
-  // Optional API keys - allow empty strings
-  weatherApiKey: z.string().optional().or(z.literal('')),
   
   // Optional SMTP configuration - allow empty strings
   smtpHost: z.string().optional().or(z.literal('')),
@@ -49,11 +46,11 @@ export const settingsSchema = z.object({
 
 export type Settings = z.infer<typeof settingsSchema>;
 
-// Storage key for localStorage
+// Storage key for localStorage (kept for backward compatibility during migration)
 const STORAGE_KEY = 'mars.settings.v1';
 
 /**
- * Load settings from localStorage
+ * Load settings from localStorage (legacy support)
  * Returns null if no settings exist or if parsing fails
  */
 export const loadSettings = (): Settings | null => {
@@ -74,7 +71,7 @@ export const loadSettings = (): Settings | null => {
 };
 
 /**
- * Save settings to localStorage
+ * Save settings to localStorage (legacy support)
  * Validates settings before saving
  */
 export const saveSettings = (settings: Settings): void => {
@@ -102,9 +99,10 @@ export const hasSettings = (): boolean => {
 };
 
 /**
- * Get environment variable defaults for development
+ * Get API keys from environment variables
+ * These are no longer stored in user settings
  */
-export const getEnvDefaults = (): Partial<Settings> => {
+export const getApiKeys = () => {
   return {
     geminiApiKey: import.meta.env.VITE_GEMINI_KEY || '',
     weatherApiKey: import.meta.env.VITE_WEATHER_KEY || '',

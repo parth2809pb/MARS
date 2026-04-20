@@ -8,15 +8,18 @@ import { FerroFluidBall } from "@/components/FerroFluidBall";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
 import { useSettings } from "@/state/SettingsContext";
+import { useAuth } from "@/state/AuthContext";
 import { LiveKitService, fetchLiveKitToken } from "@/services/livekit";
 import { GeminiService, FUNCTION_DEFINITIONS } from "@/services/gemini";
 import { getPersonalizedSystemPrompt } from "@/services/systemPrompt";
 import { routeFunctionCall } from "@/services/functionRouter";
+import { conversationMemory } from "@/services/conversationMemory";
 import { Settings, Mic, MicOff, Loader2 } from 'lucide-react';
 
 const Index = () => {
   const navigate = useNavigate();
   const { settings, isLoading: settingsLoading, updateSettings } = useSettings();
+  const { session } = useAuth();
   const { toast } = useToast();
   
   const [liveKitService] = useState(() => new LiveKitService());
@@ -84,7 +87,9 @@ const Index = () => {
 
     // Handle function calls
     geminiService.onFunctionCall(async (call) => {
-      console.log('🎯 Function call received in UI:', call);
+      // Track function call as conversation context
+      const functionContext = `User requested: ${call.name}(${JSON.stringify(call.args)})`;
+      conversationMemory.addUserMessage(functionContext);
       
       toast({
         title: 'Tool Invoked',
@@ -92,19 +97,23 @@ const Index = () => {
       });
       
       try {
-        const result = await routeFunctionCall(call, settings);
-        console.log('✅ Function result:', result);
+        const authToken = session?.access_token;
+        const result = await routeFunctionCall(call, settings, authToken);
+        
+        // Track function result as context
+        const resultSummary = typeof result === 'object' ? 
+          `${call.name} returned: ${JSON.stringify(result).substring(0, 200)}...` :
+          `${call.name} returned: ${result}`;
+        conversationMemory.addAssistantResponse(resultSummary);
         
         // Check if Spotify token was refreshed
         if (result._tokenRefreshed && result._newAccessToken && result._newTokenExpiry) {
-          console.log('🔄 Updating Spotify token in settings...');
           const newSettings = {
             ...settings,
             spotifyAccessToken: result._newAccessToken,
             spotifyTokenExpiry: result._newTokenExpiry,
           };
           await updateSettings(newSettings);
-          console.log('✅ Spotify token updated in settings');
           
           // Remove internal fields before returning to Gemini
           delete result._tokenRefreshed;
@@ -119,7 +128,6 @@ const Index = () => {
         
         return result;
       } catch (error) {
-        console.error('❌ Function execution error:', error);
         toast({
           title: 'Tool Error',
           description: error instanceof Error ? error.message : 'Function failed',
@@ -135,10 +143,41 @@ const Index = () => {
 
     setIsConnecting(true);
     try {
-      // Connect to Gemini first
-      const systemPrompt = getPersonalizedSystemPrompt(settings.name);
+      // Get Gemini API key
+      const geminiApiKey = import.meta.env.VITE_GEMINI_KEY;
+      
+      if (!geminiApiKey || geminiApiKey === 'your_gemini_api_key') {
+        throw new Error('Gemini API key not configured. Please add VITE_GEMINI_KEY to your .env file.');
+      }
+      
+      // Initialize conversation memory with Gemini API key and access token for AI summarization
+      conversationMemory.initialize(session?.user?.id, geminiApiKey, session?.access_token);
+      
+      // Load memories before connecting to Gemini (optional - continue if fails)
+      let memories: any[] = [];
+      if (session?.access_token) {
+        try {
+          const { recallMemory } = await import('@/tools/memory');
+          
+          // Add timeout to prevent hanging
+          const timeoutPromise = new Promise<never>((_, reject) => 
+            setTimeout(() => reject(new Error('Memory loading timeout after 3 seconds')), 3000)
+          );
+          
+          memories = await Promise.race([
+            recallMemory({ limit: 50 }, session.access_token),
+            timeoutPromise
+          ]);
+        } catch (error) {
+          // Continue without memories - not critical for connection
+        }
+      }
+
+      // Connect to Gemini with personalized prompt including memories
+      const systemPrompt = getPersonalizedSystemPrompt(settings.name, memories);
+      
       await geminiService.connect({
-        apiKey: settings.geminiApiKey,
+        apiKey: geminiApiKey,
         systemPrompt,
       });
       
@@ -178,7 +217,6 @@ const Index = () => {
       const checkAnalyser = setInterval(() => {
         const analyser = liveKitService.getAudioAnalyser();
         if (analyser) {
-          console.log('🎵 Got audio analyser!');
           setAudioAnalyser(analyser);
           clearInterval(checkAnalyser);
         }
@@ -212,7 +250,7 @@ const Index = () => {
     }
   };
 
-  const handleDisconnect = () => {
+  const handleDisconnect = async () => {
     if (recognition) {
       if (recognition.cleanup) {
         recognition.cleanup();
@@ -225,6 +263,21 @@ const Index = () => {
       }
       setRecognition(null);
     }
+    
+    // Save conversation memories before disconnecting (with timeout, non-blocking)
+    try {
+      const timeoutPromise = new Promise((_, reject) => 
+        setTimeout(() => reject(new Error('Memory save timeout after 45 seconds')), 45000)
+      );
+      
+      await Promise.race([
+        conversationMemory.endConversation(),
+        timeoutPromise
+      ]);
+    } catch (error) {
+      // Continue disconnecting anyway
+    }
+    
     liveKitService.disconnect();
     geminiService.disconnect();
     setIsConnected(false);
