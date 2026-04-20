@@ -3,6 +3,8 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { AccessToken } from 'livekit-server-sdk';
 import nodemailer from 'nodemailer';
+import integrationsRouter from './routes/integrations.js';
+import toolsRouter from './routes/tools.js';
 
 dotenv.config();
 
@@ -40,6 +42,12 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });
 
+// Integration routes (OAuth for Calendar and Gmail)
+app.use('/', integrationsRouter);
+
+// Tool routes (Calendar, Gmail, Memory API endpoints)
+app.use('/api/tools', toolsRouter);
+
 // LiveKit token generation
 app.post('/api/livekit/token', async (req, res) => {
   try {
@@ -51,9 +59,10 @@ app.post('/api/livekit/token', async (req, res) => {
 
     const apiKey = process.env.LIVEKIT_API_KEY;
     const apiSecret = process.env.LIVEKIT_API_SECRET;
-    const livekitUrl = process.env.VITE_LIVEKIT_URL;
+    const livekitUrl = process.env.LIVEKIT_URL || 'wss://mars-dfcyu31g.livekit.cloud';
 
-    if (!apiKey || !apiSecret || !livekitUrl) {
+    if (!apiKey || !apiSecret) {
+      console.error('Missing LiveKit credentials:', { apiKey: !!apiKey, apiSecret: !!apiSecret });
       return res.status(500).json({ error: 'LiveKit credentials not configured' });
     }
 
@@ -216,12 +225,9 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Internal server error' });
 });
 
-// For Vercel serverless
-if (process.env.VERCEL) {
-  export default app;
-} else {
-  // For local development
-  app.listen(PORT, () => {
-    console.log(`MARS server running on port ${PORT}`);
-  });
-}
+// For local development only
+// Note: Production uses /api serverless functions, not this file
+// This server folder is only for local development environment
+app.listen(PORT, () => {
+  console.log(`MARS server running on port ${PORT}`);
+});

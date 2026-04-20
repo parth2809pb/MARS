@@ -4,7 +4,7 @@
  */
 
 import { FunctionCall } from './gemini';
-import { Settings } from '@/state/settings';
+import { Settings, getApiKeys } from '@/state/settings';
 import { webSearch } from '@/tools/websearch';
 import { getCurrentWeather } from '@/tools/weather';
 import { geolocateIP } from '@/tools/geo';
@@ -19,20 +19,22 @@ import {
   search,
   refreshAccessToken 
 } from '@/tools/spotify';
+import { listCalendarEvents, createCalendarEvent, updateCalendarEvent } from '@/tools/calendar';
+import { readGmail, sendGmail } from '@/tools/gmail';
+import { storeMemory, recallMemory } from '@/tools/memory';
 
 /**
  * Route function calls from Gemini to appropriate tools
  * @param call - Function call from Gemini
  * @param settings - User settings with API keys and configuration
+ * @param authToken - Supabase auth token for API calls
  * @returns Function execution result
  */
 export async function routeFunctionCall(
   call: FunctionCall,
-  settings: Settings
+  settings: Settings,
+  authToken?: string
 ): Promise<any> {
-  console.log('🔧 Function Call:', call.name);
-  console.log('📋 Arguments:', call.args);
-
   try {
     switch (call.name) {
       case 'web_search':
@@ -47,11 +49,31 @@ export async function routeFunctionCall(
       case 'spotify_control':
         return await handleSpotifyControl(call, settings);
 
+      case 'calendar_list':
+        return await handleCalendarList(call, authToken);
+
+      case 'calendar_create':
+        return await handleCalendarCreate(call, authToken);
+
+      case 'calendar_update':
+        return await handleCalendarUpdate(call, authToken);
+
+      case 'gmail_read':
+        return await handleGmailRead(call, authToken);
+
+      case 'gmail_send':
+        return await handleGmailSend(call, authToken);
+
+      case 'memory_store':
+        return await handleMemoryStore(call, authToken);
+
+      case 'memory_recall':
+        return await handleMemoryRecall(call, authToken);
+
       default:
         throw new Error(`Unknown function: ${call.name}`);
     }
   } catch (error) {
-    console.error(`Error executing ${call.name}:`, error);
     return {
       error: error instanceof Error ? error.message : 'Function execution failed',
     };
@@ -87,9 +109,11 @@ async function handleWebSearch(call: FunctionCall, settings: Settings): Promise<
 async function handleGetWeather(call: FunctionCall, settings: Settings): Promise<any> {
   const { city, lat, lon } = call.args;
 
-  if (!settings.weatherApiKey) {
+  const { weatherApiKey } = getApiKeys();
+  
+  if (!weatherApiKey) {
     return {
-      error: 'Weather service is not configured. Please add a weather API key in settings.',
+      error: 'Weather service is not configured. Please add VITE_WEATHER_KEY to your .env file.',
     };
   }
 
@@ -97,16 +121,11 @@ async function handleGetWeather(call: FunctionCall, settings: Settings): Promise
     // Determine location
     let weatherParams: { city?: string; lat?: number; lon?: number } = {};
 
-    console.log('🌤️ Weather request - params from Gemini:', { city, lat, lon });
-    console.log('📍 Settings location:', settings.locationOverride);
-
     // Use provided parameters first
     if (lat !== undefined && lon !== undefined) {
       weatherParams = { lat, lon };
-      console.log('Using coordinates from request');
     } else if (city) {
       weatherParams = { city };
-      console.log('Using city from request');
     } else {
       // Try to use location from settings
       const hasManualCity = settings.locationOverride?.city && settings.locationOverride.city.trim() !== '';
@@ -117,23 +136,19 @@ async function handleGetWeather(call: FunctionCall, settings: Settings): Promise
 
       if (hasManualCity) {
         weatherParams = { city: settings.locationOverride.city };
-        console.log('Using city from settings:', settings.locationOverride.city);
       } else if (hasManualCoords) {
         weatherParams = {
           lat: settings.locationOverride.lat,
           lon: settings.locationOverride.lon,
         };
-        console.log('Using coordinates from settings');
       } else {
         // Fall back to IP geolocation (default behavior)
-        console.log('No location in settings, using IP geolocation');
         const location = await geolocateIP();
         weatherParams = { lat: location.lat, lon: location.lon };
-        console.log('Detected location:', location.city);
       }
     }
 
-    const weather = await getCurrentWeather(weatherParams, settings.weatherApiKey);
+    const weather = await getCurrentWeather(weatherParams, weatherApiKey);
     return {
       city: weather.city,
       temperature: weather.temp,
@@ -193,10 +208,7 @@ async function handleSendEmail(call: FunctionCall, settings: Settings): Promise<
 async function handleSpotifyControl(call: FunctionCall, settings: Settings): Promise<any> {
   const { action, query, uri, volume } = call.args;
 
-  console.log('🎵 Spotify Control:', action);
-
   if (!settings.spotifyConnected || !settings.spotifyAccessToken) {
-    console.error('❌ Spotify not connected');
     return {
       error: 'Spotify is not connected. Please connect Spotify in settings.',
     };
@@ -215,14 +227,11 @@ async function handleSpotifyControl(call: FunctionCall, settings: Settings): Pro
     }
     
     try {
-      console.log('🔄 Refreshing Spotify token...');
       const refreshed = await refreshAccessToken(settings.spotifyRefreshToken);
       accessToken = refreshed.accessToken;
       newTokenExpiry = Date.now() + (refreshed.expiresIn * 1000);
       tokenRefreshed = true;
-      console.log('✅ Token refreshed, expires in', refreshed.expiresIn, 'seconds');
     } catch (error) {
-      console.error('❌ Token refresh failed:', error);
       return {
         error: 'Spotify session expired. Please reconnect in settings.',
       };
@@ -328,6 +337,265 @@ async function handleSpotifyControl(call: FunctionCall, settings: Settings): Pro
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Spotify control failed',
+    };
+  }
+}
+
+/**
+ * Handle calendar list function call
+ */
+async function handleCalendarList(call: FunctionCall, authToken?: string): Promise<any> {
+  const { timeMin, timeMax, maxResults } = call.args;
+
+  if (!authToken) {
+    return { error: 'Not authenticated - please sign in' };
+  }
+
+  try {
+    const events = await listCalendarEvents({ timeMin, timeMax, maxResults }, authToken);
+    return {
+      events,
+      count: events.length,
+    };
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Calendar list failed';
+    
+    if (errorMessage.includes('not connected')) {
+      return {
+        error: 'Calendar is not connected. Please connect your Google Calendar in settings to use this feature.',
+      };
+    }
+    
+    if (errorMessage.includes('SCOPE_UPGRADE_REQUIRED')) {
+      return {
+        error: 'Additional permissions needed. Please reconnect Calendar with the required permissions.',
+      };
+    }
+    
+    if (errorMessage.includes('timed out')) {
+      return {
+        error: 'Server is not responding. Please make sure the server is running on port 3000.',
+      };
+    }
+    
+    return { error: errorMessage };
+  }
+}
+
+/**
+ * Handle calendar create function call
+ */
+async function handleCalendarCreate(call: FunctionCall, authToken?: string): Promise<any> {
+  if (!authToken) {
+    return { error: 'Not authenticated - please sign in' };
+  }
+  const { summary, description, start, end, location, attendees } = call.args;
+
+  try {
+    const event = await createCalendarEvent({
+      summary,
+      description,
+      start,
+      end,
+      location,
+      attendees,
+    }, authToken);
+    return {
+      success: true,
+      event,
+      message: `Event "${summary}" created successfully`,
+    };
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Calendar create failed';
+    
+    if (errorMessage.includes('not connected')) {
+      return {
+        error: 'Calendar is not connected. Please connect your Google Calendar in settings to use this feature.',
+      };
+    }
+    
+    if (errorMessage.includes('SCOPE_UPGRADE_REQUIRED')) {
+      return {
+        error: 'Additional permissions needed to create events. Please reconnect Calendar with write permissions.',
+      };
+    }
+    
+    return { error: errorMessage };
+  }
+}
+
+/**
+ * Handle calendar update function call
+ */
+async function handleCalendarUpdate(call: FunctionCall, authToken?: string): Promise<any> {
+  if (!authToken) {
+    return { error: 'Not authenticated - please sign in' };
+  }
+  const { eventId, updates } = call.args;
+
+  try {
+    const event = await updateCalendarEvent({ eventId, updates }, authToken);
+    return {
+      success: true,
+      event,
+      message: 'Event updated successfully',
+    };
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Calendar update failed';
+    
+    if (errorMessage.includes('not connected')) {
+      return {
+        error: 'Calendar is not connected. Please connect your Google Calendar in settings to use this feature.',
+      };
+    }
+    
+    if (errorMessage.includes('SCOPE_UPGRADE_REQUIRED')) {
+      return {
+        error: 'Additional permissions needed to update events. Please reconnect Calendar with write permissions.',
+      };
+    }
+    
+    return { error: errorMessage };
+  }
+}
+
+/**
+ * Handle Gmail read function call
+ */
+async function handleGmailRead(call: FunctionCall, authToken?: string): Promise<any> {
+  const { query, maxResults } = call.args;
+
+  console.log('📧 handleGmailRead called with:', { query, maxResults });
+
+  if (!authToken) {
+    return { error: 'Not authenticated - please sign in' };
+  }
+
+  try {
+    console.log('📧 Calling readGmail...');
+    const messages = await readGmail({ query, maxResults }, authToken);
+    console.log('✅ Gmail messages retrieved:', messages.length);
+    return {
+      messages,
+      count: messages.length,
+    };
+  } catch (error) {
+    console.error('❌ Gmail read error:', error);
+    const errorMessage = error instanceof Error ? error.message : 'Gmail read failed';
+    
+    if (errorMessage.includes('not connected')) {
+      return {
+        error: 'Gmail is not connected. Please connect your Gmail account in settings to use this feature.',
+      };
+    }
+    
+    if (errorMessage.includes('SCOPE_UPGRADE_REQUIRED')) {
+      return {
+        error: 'Additional permissions needed. Please reconnect Gmail with the required permissions.',
+      };
+    }
+    
+    if (errorMessage.includes('timed out')) {
+      return {
+        error: 'Server is not responding. Please make sure the server is running on port 3000.',
+      };
+    }
+    
+    return { error: errorMessage };
+  }
+}
+
+/**
+ * Handle Gmail send function call
+ */
+async function handleGmailSend(call: FunctionCall, authToken?: string): Promise<any> {
+  if (!authToken) {
+    return { error: 'Not authenticated - please sign in' };
+  }
+  const { to, subject, html, cc, bcc } = call.args;
+
+  try {
+    const result = await sendGmail({ to, subject, html, cc, bcc }, authToken);
+    return {
+      success: true,
+      messageId: result.id,
+      to,
+      subject,
+      message: `Email sent successfully to ${to}`,
+    };
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Gmail send failed';
+    
+    if (errorMessage.includes('not connected')) {
+      return {
+        error: 'Gmail is not connected. Please connect your Gmail account in settings to use this feature.',
+      };
+    }
+    
+    if (errorMessage.includes('SCOPE_UPGRADE_REQUIRED')) {
+      return {
+        error: 'Additional permissions needed to send emails. Please reconnect Gmail with send permissions.',
+      };
+    }
+    
+    return { error: errorMessage };
+  }
+}
+
+/**
+ * Handle memory store function call
+ */
+async function handleMemoryStore(call: FunctionCall, authToken?: string): Promise<any> {
+  const { key, value, metadata } = call.args;
+
+  if (!authToken) {
+    return { error: 'Not authenticated - please sign in' };
+  }
+
+  try {
+    const memory = await storeMemory({ key, value, metadata }, authToken);
+    return {
+      success: true,
+      memory,
+      message: `Memory "${key}" stored successfully`,
+    };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : 'Memory store failed',
+    };
+  }
+}
+
+/**
+ * Handle memory recall function call
+ */
+async function handleMemoryRecall(call: FunctionCall, authToken?: string): Promise<any> {
+  const { key, limit } = call.args;
+
+  if (!authToken) {
+    return { error: 'Not authenticated - please sign in' };
+  }
+
+  try {
+    const result = await recallMemory({ key, limit }, authToken);
+    
+    // If specific key requested, return single memory
+    if (key && result && !Array.isArray(result)) {
+      return {
+        memory: result,
+        key: result.key,
+        value: result.value,
+      };
+    }
+    
+    // Return all memories
+    return {
+      memories: Array.isArray(result) ? result : [result],
+      count: Array.isArray(result) ? result.length : 1,
+    };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : 'Memory recall failed',
     };
   }
 }

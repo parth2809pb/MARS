@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -9,14 +9,33 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { useToast } from '@/components/ui/use-toast';
-import { useSettings } from '@/state/SettingsContext';
-import { Settings } from '@/state/settings';
-import { ChevronDown, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { useAuth } from '@/state/AuthContext';
+import { ChevronDown, EyeOff, Eye, Loader2 } from 'lucide-react';
+import GoogleSignInButton from '@/components/auth/GoogleSignInButton';
+import ConnectionManager from '@/components/integrations/ConnectionManager';
+import { supabase } from '@/lib/supabase';
 
 const Onboarding = () => {
   const [currentStep, setCurrentStep] = useState(1);
   const navigate = useNavigate();
   const { toast } = useToast();
+  const { user, isLoading } = useAuth();
+
+  // Redirect to home if already completed onboarding
+  useEffect(() => {
+    if (!isLoading && !user) {
+      // Not authenticated, show sign-in
+      setCurrentStep(0);
+    }
+  }, [user, isLoading]);
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <Loader2 className="h-8 w-8 animate-spin" />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background to-muted p-4">
@@ -24,14 +43,21 @@ const Onboarding = () => {
         <CardHeader>
           <CardTitle className="text-3xl">Welcome to MARS</CardTitle>
           <CardDescription>
-            Let's get you set up. Step {currentStep} of 2
+            {currentStep === 0 
+              ? 'Sign in to get started'
+              : `Let's get you set up. Step ${currentStep} of 3`
+            }
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {currentStep === 1 ? (
+          {currentStep === 0 ? (
+            <SignInStep />
+          ) : currentStep === 1 ? (
             <Step1 onNext={() => setCurrentStep(2)} />
+          ) : currentStep === 2 ? (
+            <Step2 onNext={() => setCurrentStep(3)} onBack={() => setCurrentStep(1)} />
           ) : (
-            <Step2 onBack={() => setCurrentStep(1)} />
+            <Step3 onBack={() => setCurrentStep(2)} />
           )}
         </CardContent>
       </Card>
@@ -39,10 +65,23 @@ const Onboarding = () => {
   );
 };
 
-// Step 1: Basic Information
+// Step 0: Sign In with Google
+const SignInStep = () => {
+  return (
+    <div className="space-y-6 text-center">
+      <div className="space-y-2">
+        <p className="text-muted-foreground">
+          Sign in with your Google account to continue
+        </p>
+      </div>
+      <GoogleSignInButton className="w-full" />
+    </div>
+  );
+};
+
+// Step 1: Basic Information (Name prefilled from Google)
 const step1Schema = z.object({
   name: z.string().min(1, 'Name is required'),
-  geminiApiKey: z.string().min(1, 'Gemini API key is required'),
   smtpHost: z.string().optional().or(z.literal('')),
   smtpPort: z.union([z.string(), z.number()]).optional().transform(val => {
     if (!val || val === '') return undefined;
@@ -64,10 +103,9 @@ interface Step1Props {
 }
 
 const Step1 = ({ onNext }: Step1Props) => {
-  const [showApiKey, setShowApiKey] = useState(false);
   const [showSmtpPass, setShowSmtpPass] = useState(false);
   const [smtpOpen, setSmtpOpen] = useState(false);
-  const { updateSettings } = useSettings();
+  const { user } = useAuth();
 
   const {
     register,
@@ -78,8 +116,7 @@ const Step1 = ({ onNext }: Step1Props) => {
     resolver: zodResolver(step1Schema),
     mode: 'onChange',
     defaultValues: {
-      name: '',
-      geminiApiKey: '',
+      name: user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email?.split('@')[0] || '',
       smtpHost: '',
       smtpPort: undefined,
       smtpUser: '',
@@ -96,7 +133,7 @@ const Step1 = ({ onNext }: Step1Props) => {
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-      {/* Name Field */}
+      {/* Name Field - Prefilled from Google */}
       <div className="space-y-2">
         <Label htmlFor="name">Name *</Label>
         <Input
@@ -107,41 +144,8 @@ const Step1 = ({ onNext }: Step1Props) => {
         {errors.name && (
           <p className="text-sm text-destructive">{errors.name.message}</p>
         )}
-      </div>
-
-      {/* Gemini API Key */}
-      <div className="space-y-2">
-        <Label htmlFor="geminiApiKey">Gemini API Key *</Label>
-        <div className="relative">
-          <Input
-            id="geminiApiKey"
-            type={showApiKey ? 'text' : 'password'}
-            placeholder="Enter your Gemini API key"
-            {...register('geminiApiKey')}
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="absolute right-0 top-0 h-full px-3"
-            onClick={() => setShowApiKey(!showApiKey)}
-          >
-            {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-          </Button>
-        </div>
-        {errors.geminiApiKey && (
-          <p className="text-sm text-destructive">{errors.geminiApiKey.message}</p>
-        )}
         <p className="text-xs text-muted-foreground">
-          Get your API key from{' '}
-          <a
-            href="https://aistudio.google.com/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline"
-          >
-            Google AI Studio
-          </a>
+          Prefilled from your Google account. You can change it if needed.
         </p>
       </div>
 
@@ -221,7 +225,7 @@ const Step1 = ({ onNext }: Step1Props) => {
       <Button 
         type="submit" 
         className="w-full" 
-        disabled={!isValid || !watch('name') || !watch('geminiApiKey')}
+        disabled={!isValid || !watch('name')}
       >
         Next
       </Button>
@@ -231,10 +235,11 @@ const Step1 = ({ onNext }: Step1Props) => {
 
 // Step 2: Location Setup
 interface Step2Props {
+  onNext: () => void;
   onBack: () => void;
 }
 
-const Step2 = ({ onBack }: Step2Props) => {
+const Step2 = ({ onNext, onBack }: Step2Props) => {
   const [isDetecting, setIsDetecting] = useState(false);
   const [detectedLocation, setDetectedLocation] = useState<{
     city: string;
@@ -246,7 +251,6 @@ const Step2 = ({ onBack }: Step2Props) => {
   const [manualCity, setManualCity] = useState('');
   const [manualLat, setManualLat] = useState('');
   const [manualLon, setManualLon] = useState('');
-  const { updateSettings } = useSettings();
   const { toast } = useToast();
   const navigate = useNavigate();
 
@@ -280,56 +284,14 @@ const Step2 = ({ onBack }: Step2Props) => {
     }
   };
 
-  const handleFinish = async () => {
-    try {
-      // Get step 1 data from sessionStorage
-      const step1Data = JSON.parse(sessionStorage.getItem('onboarding-step1') || '{}');
-      
-      // Build settings object
-      const settings: Settings = {
-        name: step1Data.name,
-        geminiApiKey: step1Data.geminiApiKey,
-        preferIPGeo: true,
-      };
-
-      // Add optional SMTP fields if provided
-      if (step1Data.smtpHost) settings.smtpHost = step1Data.smtpHost;
-      if (step1Data.smtpPort) settings.smtpPort = step1Data.smtpPort;
-      if (step1Data.smtpUser) settings.smtpUser = step1Data.smtpUser;
-      if (step1Data.smtpPass) settings.smtpPass = step1Data.smtpPass;
-      if (step1Data.smtpFrom) settings.smtpFrom = step1Data.smtpFrom;
-
-      // Add location override if manual entry provided
-      if (manualCity || manualLat || manualLon) {
-        settings.locationOverride = {
-          city: manualCity || undefined,
-          lat: manualLat ? parseFloat(manualLat) : undefined,
-          lon: manualLon ? parseFloat(manualLon) : undefined,
-        };
-      }
-
-      await updateSettings(settings);
-      
-      // Clear sessionStorage
-      sessionStorage.removeItem('onboarding-step1');
-      
-      toast({
-        title: 'Setup complete!',
-        description: 'Welcome to MARS',
-      });
-      
-      navigate('/');
-    } catch (error) {
-      toast({
-        title: 'Error',
-        description: 'Failed to save settings. Please try again.',
-        variant: 'destructive',
-      });
-    }
-  };
-
-  const handleSkip = () => {
-    handleFinish();
+  const handleNext = () => {
+    // Store location data in sessionStorage
+    sessionStorage.setItem('onboarding-step2', JSON.stringify({
+      manualCity,
+      manualLat,
+      manualLon,
+    }));
+    onNext();
   };
 
   return (
@@ -409,6 +371,206 @@ const Step2 = ({ onBack }: Step2Props) => {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Navigation */}
+      <div className="flex gap-4">
+        <Button type="button" variant="outline" onClick={onBack} className="flex-1">
+          Back
+        </Button>
+        <Button type="button" onClick={handleNext} className="flex-1">
+          Next
+        </Button>
+      </div>
+    </div>
+  );
+};
+
+// Step 3: Integrations
+interface Step3Props {
+  onBack: () => void;
+}
+
+const Step3 = ({ onBack }: Step3Props) => {
+  const [calendarConnected, setCalendarConnected] = useState(false);
+  const [gmailConnected, setGmailConnected] = useState(false);
+  const { toast } = useToast();
+  const navigate = useNavigate();
+  const { user } = useAuth();
+
+  const handleFinish = async () => {
+    try {
+      // Get step 1 and 2 data from sessionStorage
+      const step1Data = JSON.parse(sessionStorage.getItem('onboarding-step1') || '{}');
+      const step2Data = JSON.parse(sessionStorage.getItem('onboarding-step2') || '{}');
+      
+      if (!user) {
+        toast({
+          title: 'Error',
+          description: 'You must be signed in to complete onboarding.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      // TEMPORARY: Skip database operations for testing
+      const SKIP_DB = false; // Set to true to test navigation without DB
+      
+      if (!SKIP_DB) {
+        // Save settings to Supabase
+        const settingsData: any = {
+          user_id: user.id,
+          prefer_ip_geo: true,
+        };
+
+        // Add location data from step 2
+        if (step2Data.manualCity) settingsData.location_city = step2Data.manualCity;
+        if (step2Data.manualLat) settingsData.location_lat = parseFloat(step2Data.manualLat);
+        if (step2Data.manualLon) settingsData.location_lon = parseFloat(step2Data.manualLon);
+
+        // Add optional SMTP fields from step 1
+        if (step1Data.smtpHost) settingsData.smtp_host = step1Data.smtpHost;
+        if (step1Data.smtpPort) settingsData.smtp_port = step1Data.smtpPort;
+        if (step1Data.smtpUser) settingsData.smtp_user = step1Data.smtpUser;
+        if (step1Data.smtpPass) settingsData.smtp_pass_encrypted = step1Data.smtpPass; // TODO: Encrypt on server
+        if (step1Data.smtpFrom) settingsData.smtp_from = step1Data.smtpFrom;
+
+        // Insert or update settings in Supabase with timeout
+        const saveSettings = async () => {
+          const { data: existingSettings } = await supabase
+            .from('settings')
+            .select('id')
+            .eq('user_id', user.id)
+            .single();
+
+          if (existingSettings) {
+            return await supabase
+              .from('settings')
+              .update(settingsData)
+              .eq('user_id', user.id)
+              .select();
+          } else {
+            return await supabase
+              .from('settings')
+              .insert(settingsData)
+              .select();
+          }
+        };
+        
+        try {
+          const timeoutPromise = new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('Settings save timeout')), 5000)
+          );
+          
+          await Promise.race([saveSettings(), timeoutPromise]);
+        } catch (err) {
+          // Continue despite error
+        }
+
+        // Update user profile name if changed with timeout
+        if (step1Data.name) {
+          const saveProfile = async () => {
+            const { data: existingProfile } = await supabase
+              .from('user_profiles')
+              .select('id')
+              .eq('id', user.id)
+              .single();
+
+            if (existingProfile) {
+              return await supabase
+                .from('user_profiles')
+                .update({ name: step1Data.name })
+                .eq('id', user.id);
+            } else {
+              return await supabase
+                .from('user_profiles')
+                .insert({
+                  id: user.id,
+                  name: step1Data.name,
+                  google_id: user.user_metadata?.provider_id,
+                  picture_url: user.user_metadata?.avatar_url || user.user_metadata?.picture,
+                });
+            }
+          };
+
+          try {
+            const timeoutPromise = new Promise((_, reject) => 
+              setTimeout(() => reject(new Error('Profile save timeout')), 5000)
+            );
+            
+            await Promise.race([saveProfile(), timeoutPromise]);
+          } catch (err) {
+            // Continue despite error
+          }
+        }
+      }
+      
+      // Clear sessionStorage
+      sessionStorage.removeItem('onboarding-step1');
+      sessionStorage.removeItem('onboarding-step2');
+      
+      toast({
+        title: 'Setup complete!',
+        description: 'Welcome to MARS',
+      });
+      
+      navigate('/');
+    } catch (error: any) {
+      toast({
+        title: 'Error',
+        description: error?.message || 'Failed to save settings. Please try again.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const handleSkip = () => {
+    handleFinish();
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-4">
+        <h3 className="text-lg font-semibold">Connect Integrations</h3>
+        <p className="text-sm text-muted-foreground">
+          Connect your Google Calendar and Gmail to enable the assistant to help manage your schedule and emails.
+        </p>
+
+        {/* Calendar Integration */}
+        <div className="p-4 border rounded-lg space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h4 className="font-medium">Google Calendar</h4>
+              <p className="text-sm text-muted-foreground">
+                View and create calendar events
+              </p>
+            </div>
+            <ConnectionManager 
+              provider="calendar" 
+              onStatusChange={(status) => setCalendarConnected(status.connected)}
+            />
+          </div>
+        </div>
+
+        {/* Gmail Integration */}
+        <div className="p-4 border rounded-lg space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h4 className="font-medium">Gmail</h4>
+              <p className="text-sm text-muted-foreground">
+                Read and send emails
+              </p>
+            </div>
+            <ConnectionManager 
+              provider="gmail" 
+              onStatusChange={(status) => setGmailConnected(status.connected)}
+            />
+          </div>
+        </div>
+
+        <p className="text-xs text-muted-foreground">
+          You can skip this step and connect integrations later from Settings.
+        </p>
       </div>
 
       {/* Navigation */}
